@@ -1,13 +1,12 @@
 # Agent Prompt: Payment Gateway Migration Orchestrator
 
-> **This is the entry point for migrating ALL 15 payment gateway connectors to connector-service.**
+> **This is the entry point for migrating a payment gateway connector to connector-service.**
 >
 > You (the main agent) act as an **orchestrator**. You do NOT implement code yourself.
 > Instead, you spawn subagents for each phase and pass structured handoffs between them.
 >
-> The migration plan (`migration_plan.md`) defines all 15 PGs, their payment methods,
-> source locations, dependencies, and priority order. You process them **sequentially**
-> in a single batch — PG #N must be fully complete before PG #N+1 starts.
+> The user tells you which PG to migrate and from which source repo. You execute the
+> 6-subagent pipeline to analyze, scaffold, create infra, implement, test, and PR.
 
 ---
 
@@ -17,96 +16,39 @@ When you receive a migration request:
 
 1. Read this file (`agent_prompt.md`) to understand the subagent pipeline.
 2. Read `1_orchestrator.md` to understand the overall workflow structure.
-3. **Read `migration_plan.md`** to understand:
-   - The full PG landscape (15 PGs, 66 payment method combinations)
-   - Payment method mapping rules (Section 2)
-   - Infrastructure prerequisites (Section 3)
-   - Prioritized PG order with per-PG details (Section 4)
-   - Per-payment-method patterns and code examples (Section 5)
-   - Cross-cutting concerns (Section 6)
-4. **Execute Phase 0: Infrastructure Prerequisites** (one-time, before any PG).
-   Spawn the Phase 0 subagent using Section 3 of `migration_plan.md` as input.
-   This creates global flow types and payment method variants needed by multiple PGs.
-   Do NOT start any PG until Phase 0 completes successfully.
-5. **Sequential PG loop.** For each PG in Section 4 of `migration_plan.md` (Tier 1 → 4,
-   in the numbered order), execute the per-PG pipeline: **Subagent 1 → 2 → 3 → 4 → 5**.
-   - Extract that PG's section from `migration_plan.md` (payment methods, source repo,
-     source directory, dependencies, tier, effort, action type).
-   - Determine the source repo from the migration plan (not from user input).
+3. Identify the **target PG** and **source repo** from the user's request.
+   - Source repo is either `euler-api-gateway` or `euler-api-txns`.
+   - If the user doesn't specify the source, ask.
+4. Execute the 6-subagent pipeline: **Subagent 1 → 2 → 3 → 4 → 5 → 6**.
    - **When spawning each subagent, include its full prompt template from this file
      as the subagent's context.** Each subagent section below contains a "Prompt
      Template" — copy the appropriate template and fill in the `{{PLACEHOLDERS}}`
      with the handoff data from the previous subagent.
-6. If any subagent fails or needs user input, surface it immediately.
-7. Do NOT proceed to the next subagent until the current one completes successfully.
-8. **One branch per PG.** All flows for a single PG go on one branch.
-9. **Retry loop on test failure.** If Subagent 4 (Testing) returns FAIL for a flow:
-   - Re-spawn Subagent 3 (Flow Implementation) with the error details to fix
-   - Re-spawn Subagent 4 (Testing) to retest that specific flow
+5. If any subagent fails or needs user input, surface it immediately.
+6. Do NOT proceed to the next subagent until the current one completes successfully.
+7. **One branch per PG.** All flows for a single PG go on one branch.
+8. **Retry loop on test failure.** If Subagent 5 (Testing) returns FAIL for a flow:
+   - Re-spawn Subagent 4 (Flow Implementation) with the error details to fix
+   - Re-spawn Subagent 5 (Testing) to retest that specific flow
    - Repeat until HTTP 200 for every flow
-10. **Connector fallback.** If a flow returns CAPABILITY_MISMATCH for ALL available
-    connectors in the sandbox, note it as "untestable in sandbox" and proceed with
-    the flows that do pass. Document this in the PR.
-11. **Never stop at partial results.** The pipeline is NOT complete until every
+9. **Connector fallback.** If a flow returns CAPABILITY_MISMATCH for ALL available
+   connectors in the sandbox, note it as "untestable in sandbox" and proceed with
+   the flows that do pass. Document this in the PR.
+10. **Never stop at partial results.** The pipeline is NOT complete until every
     testable flow returns HTTP 200 with valid business data.
-12. **Complete all 15 PGs.** Do NOT stop after one PG. After Subagent 5 returns the PR URL
-    for PG #N, immediately start Subagent 1 for PG #N+1. Continue until all 15 are done.
-
----
-
-## PG Execution Order (Sequential)
-
-From `migration_plan.md` Section 4:
-
-```
- 1. RAZORPAY        (Tier 1 — expand existing, Low effort)
- 2. PAYU            (Tier 1 — expand existing, Medium)
- 3. PHONEPE         (Tier 1 — expand existing, High)
- 4. GOCASHFREE      (Tier 1 — expand existing, Medium)
- 5. EASEBUZZ        (Tier 2 — new connector, High)
- 6. BILLDESK        (Tier 2 — new connector, High)
- 7. PINELABS        (Tier 2 — new connector, Medium)
- 8. AMAZONPAY       (Tier 2 — new connector, High)
- 9. LAZYPAY         (Tier 2 — new connector, Medium)
-10. PINELABS_ONLINE (Tier 3 — new from gateway, High)
-11. KOTAK_BIZ       (Tier 3 — new from gateway, Low)
-12. YES_BIZ         (Tier 3 — new from gateway, Low-Medium)
-13. SODEXO          (Tier 3 — new from gateway, Low)
-14. CRED            (Tier 4 — special DIP pattern, Medium)
-15. CASH            (Tier 4 — part of PayU, Trivial)
-```
 
 ---
 
 ## Subagent Pipeline
 
 ```
-Orchestrator reads migration_plan.md
-  |
-  v
-+----------------------------------------------+
-|  Phase 0: INFRASTRUCTURE PREREQUISITES       |
-|  (general, ONE-TIME before any PG)           |
-|  - Merge feat/phonepe-refresh-wallet-balance |
-|  - Create DirectDebit flow type (7-layer)    |
-|  - Create LinkWallet flow type (7-layer)     |
-|  - Create DelinkWallet flow type (7-layer)   |
-|  - Create UpiData::UpiInApp variant          |
-|  - clippy + fmt + build + commit             |
-+-------------------+--------------------------+
-                    | Phase 0 complete
-                    v
-+==================================================+
-| SEQUENTIAL LOOP: For each PG (1 of 15 → 15 of 15)|
-| PG #N must fully complete before PG #N+1 starts  |
-+==================================================+
+User: "Migrate {{PG_NAME}} from {{SOURCE_REPO}}"
   |
   v
 +----------------------------------------------+
 |  Subagent 1: PG ANALYSIS (explore)           |
-|  - Read migration_plan.md section for PG     |
-|  - Deep-dive source code for field-level     |
-|    detail (endpoints, auth, field mappings)   |
+|  - Find PG in source repo                    |
+|  - Extract all flows, endpoints, auth, types |
 |  - Check which flows exist in CS             |
 |  - Build prioritized flow list               |
 +-------------------+--------------------------+
@@ -124,7 +66,16 @@ Orchestrator reads migration_plan.md
                     | Handoff: Scaffold Report
                     v
 +----------------------------------------------+
-|  Subagent 3: FLOW IMPLEMENTATION (general)   |<---------+
+|  Subagent 3: FLOW INFRASTRUCTURE (general)   |
+|  - For flows needing new flow types:         |
+|    Create 7-layer infrastructure             |
+|  - clippy + fmt + build + commit             |
+|  (Skip if all flow types already exist)      |
++-------------------+--------------------------+
+                    | Handoff: Infra Report
+                    v
++----------------------------------------------+
+|  Subagent 4: FLOW IMPLEMENTATION (general)   |<---------+
 |  - ConnectorIntegrationV2 for ALL flows      |          |
 |  - transformers.rs (request + response)      |          |
 |  - URL, headers, auth, error handling        |          |
@@ -133,16 +84,16 @@ Orchestrator reads migration_plan.md
                     | Handoff: Implementation Report      |
                     v                                     |
 +----------------------------------------------+          |
-|  Subagent 4: TESTING (general)               |          |
+|  Subagent 5: TESTING (general)               |          |
 |  - Test each flow via grpcurl                |          |
 |  - Per-flow PASS/FAIL tracking               |          |
-|  - On FAIL -> back to Subagent 3     --------+----------+
+|  - On FAIL -> back to Subagent 4     --------+----------+
 |  - Continue until all flows PASS             |
 +-------------------+--------------------------+
                     | All PASS
                     v
 +----------------------------------------------+
-|  Subagent 5: PUSH & PR (general)             |
+|  Subagent 6: PUSH & PR (general)             |
 |  - Revert test-only config                   |
 |  - Push branch                               |
 |  - Raise PR with per-flow test evidence      |
@@ -150,155 +101,7 @@ Orchestrator reads migration_plan.md
                     |
                     v
               Return PR URL
-                    |
-                    v
-            Next PG (or DONE if PG #15)
 ```
-
----
-
-## Phase 0: Infrastructure Prerequisites
-
-**Type:** `general`
-
-**Purpose:** Create ALL global infrastructure needed across multiple PGs before any
-per-PG work begins. This is a one-time step. It creates flow types, payment method
-variants, and merges prerequisite branches.
-
-**When to run:** Once, before the first PG (RAZORPAY). Do NOT re-run for subsequent PGs.
-
-### Prompt Template
-
-```
-You are creating global flow type infrastructure in connector-service (Rust).
-This is a ONE-TIME setup step before any PG-specific migration begins.
-
-## Migration Plan — Infrastructure Prerequisites
-{{PASTE SECTION 3 FROM migration_plan.md}}
-
-## Repos
-- connector-service: /Users/kanika.c/code/workflow/connector-service/
-
-## Workflow Docs (read before writing code)
-- New flow types (7-layer guide): /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/5_migration/5.2_new_flow_types.md
-- CS architecture: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/2_overview/2.4_connector_service_arch.md
-- Code pattern translation: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.3_code_pattern_translation.md
-- File references: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.4_file_references.md
-
-## Tasks
-
-0. **Check and merge prerequisite branch:**
-   The branch `feat/phonepe-refresh-wallet-balance` contains `TriggerOtpForWallet` and
-   `RefreshWalletBalance` flow types with real PhonePe implementations. These must be
-   on main before we create the remaining wallet flow types.
-   ```bash
-   git checkout main && git pull origin main
-   # Check if branch exists and merge it
-   git merge origin/feat/phonepe-refresh-wallet-balance --no-edit
-   ```
-   If the branch doesn't exist or is already merged, skip this step.
-
-1. **Create a fresh branch for global infrastructure:**
-   ```bash
-   git checkout -b feat/global-flow-type-infrastructure
-   ```
-
-2. **Create 3 new flow types (7 layers each):**
-
-   For EACH of these flow types: `DirectDebit`, `LinkWallet`, `DelinkWallet`
-
-   **Layer 1: Flow marker struct** in connector_flow.rs
-   - Add `pub struct <FlowName>;`
-   - Add variant to `FlowName` enum
-
-   **Layer 2: Domain request/response types** in connector_types.rs
-   - Request data struct with fields needed for the gateway request
-   - Response data struct (or reuse PaymentsResponseData if semantically a payment)
-
-   **Layer 3: Sub-trait definition** in interfaces/connector_types.rs
-   - Define sub-trait (e.g., `pub trait <Flow>V2: ConnectorIntegrationV2<...>`)
-   - Add to `ConnectorServiceTrait` bounds
-
-   **Layer 4: Proto messages + RPC** in payment.proto + services.proto
-   - Request/response proto messages
-   - RPC definition in appropriate service
-
-   **Layer 5: Proto-to-domain conversions** in types.rs
-   - `ForeignTryFrom<ProtoRequest> for DomainRequest`
-   - `ForeignTryFrom<...> for PaymentFlowData`
-   - `generate_<flow>_response()` function
-
-   **Layer 6: gRPC handler** in grpc-server/src/server/
-   - `implement_connector_operation!` macro invocation
-   - Service method implementation
-
-   **Layer 7: Default implementations** in default_implementations.rs
-   - Macro for empty impls for ALL connectors
-
-3. **Create new payment method variant: `UpiData::UpiInApp`**
-   - Add `UpiInApp(UpiInAppData)` variant to `UpiData` enum in
-     `crates/types-traits/domain_types/src/payment_method_data.rs`
-   - Define `UpiInAppData` struct with required fields
-   - Add corresponding proto variant in `payment_methods.proto`
-   - Add proto-to-domain conversion
-
-4. **Update flow marker mappings:**
-   - events.rs (FlowName enum + as_str)
-   - flow.rs (type_id mapping)
-
-5. **Run lint, format, and build:**
-   ```bash
-   cargo clippy --all-targets --all-features
-   cargo +nightly fmt --all
-   cargo build
-   ```
-
-6. **Commit and push:**
-   ```bash
-   git add -A
-   git commit -m "feat: add global flow type infrastructure (DirectDebit, LinkWallet, DelinkWallet, UpiInApp)"
-   git push -u origin feat/global-flow-type-infrastructure
-   ```
-
-7. **Merge to main** (or raise PR for review):
-   ```bash
-   gh pr create --title "feat: add global flow type infrastructure" --body "..."
-   ```
-
-## Rules
-- Follow connector-service naming conventions for all new types
-- ResponseRouterData has exactly 2 type params (NOT 5)
-- Do NOT write connector-specific integration code
-- Reuse PaymentsResponseData (add variant) for payment-domain flows
-- Create standalone struct for fundamentally different operations (wallet, OTP)
-
-## Return Format
-
-### PHASE 0 REPORT
-
-**Flow types created:** [DirectDebit, LinkWallet, DelinkWallet] or subset
-**Flow types already existed:** [TriggerOtpForWallet, RefreshWalletBalance] (from branch merge)
-**Payment method variants created:** [UpiInApp]
-**Branch merge:** feat/phonepe-refresh-wallet-balance — MERGED / SKIPPED / NOT FOUND
-**Commit SHA:** <sha>
-**PR URL:** <url> (if PR raised)
-
-**Files modified/created:**
-| File | What was changed |
-|...|...|
-
-**Build status:** PASS/FAIL
-**Clippy status:** PASS/FAIL
-**Fmt status:** PASS/FAIL
-
-**Issues:** [list or "None"]
-```
-
-### Handoff → Per-PG Loop
-
-Phase 0 must complete successfully before starting the per-PG sequential loop.
-Pass the Phase 0 report as context to all subsequent subagents (they need to know
-which flow types are available).
 
 ---
 
@@ -307,9 +110,8 @@ which flow types are available).
 **Type:** `explore`
 
 **Purpose:** Deep-dive the source code for the target PG to extract field-level details
-(endpoints, auth patterns, request/response field mappings). The migration plan already
-identifies WHAT to migrate — this subagent discovers HOW by reading the actual Haskell
-source code.
+(endpoints, auth patterns, request/response field mappings). Discovers all flows, checks
+overlap with the other source repo, and checks what already exists in connector-service.
 
 ### Prompt Template (for euler-api-gateway source)
 
@@ -318,12 +120,6 @@ You are analyzing a payment gateway for migration from euler-api-gateway to conn
 
 ## Target PG: {{PG_NAME}}
 ## Source: euler-api-gateway
-
-## Migration Plan Section for This PG
-{{PASTE THE RELEVANT PG SECTION FROM migration_plan.md SECTION 4 (e.g., Section 4.10 for PINELABS_ONLINE)}}
-
-## Payment Method Mapping Rules
-{{PASTE migration_plan.md SECTION 2}}
 
 ## Repos
 - euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
@@ -336,39 +132,24 @@ You are analyzing a payment gateway for migration from euler-api-gateway to conn
 - CS architecture: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/2_overview/2.4_connector_service_arch.md
 - Gateway type mapping: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.1_gateway_type_mapping.md
 
-## Context
-The migration plan already identifies this PG's:
-- Payment methods to support (instrument groups + subtypes)
-- Source repository and directory
-- Dependencies and new infra needed
-- Tier and estimated effort
-- Action type (expand existing / new connector / special)
-
-Your job is to **deep-dive the source code** for field-level details that the
-migration plan does not contain. Use the migration plan section as your starting
-point — you already know WHAT flows and payment methods to look for.
-
 ## Tasks
 
-1. **Read the migration plan section for this PG** (provided above).
-   Note the payment methods, source directory, and any special notes.
-
-2. **Find the PG's connector directory in euler-api-gateway.**
+1. **Find the PG's connector directory in euler-api-gateway.**
    Search: gateway/src/Euler/API/Gateway/Gateway/{{PG_NAME}}/
    Read the directory structure. Identify all sub-modules.
 
-3. **Extract ALL flows from Instances.hs.**
+2. **Extract ALL flows from Instances.hs.**
    Read the Instances.hs file. Each `BasicGatewayFlow` instance represents one flow.
    List every instance with its:
    - Flow type (e.g., InitiateTransaction, InitiateRefund, SyncTransaction)
    - Request type (e.g., PaymentResponse, RefundResponse)
    - Response type
 
-4. **Check Common.hs for additional flows.**
+3. **Check Common.hs for additional flows.**
    Search src/Euler/API/Gateway/Gateway/Common.hs for all case arms matching {{PG_NAME}}.
    This reveals which operations are dispatched to this PG (initiate, sync, refund, etc.)
 
-5. **For each flow, analyze the implementation in Flows.hs:**
+4. **For each flow, analyze the implementation in Flows.hs:**
    - Endpoint URL (from Routes.hs or inline in Flows.hs)
    - Authentication method (from getAccountDetails / addAuthentication)
    - Request type: all fields, types, required vs optional (from Types.hs)
@@ -376,17 +157,17 @@ point — you already know WHAT flows and payment methods to look for.
    - Content type (JSON, XML, form-encoded)
    - Any special handling (Base64 encoding, encryption, checksums, dual URLs)
 
-6. **For each payment method listed in the migration plan, trace the Haskell handling:**
+5. **For each payment method, trace the Haskell handling:**
    - How does the source code branch on payment method (card vs UPI vs wallet vs NB)?
    - What fields are specific to each payment method?
-   - Map each field to the CS type from the payment method mapping rules.
+   - Map each field to the CS type hierarchy.
 
-7. **Check the OTHER source repo for overlap.**
+6. **Check the OTHER source repo for overlap.**
    Search euler-api-txns euler-x/src-generated/Gateway/ for a directory matching {{PG_NAME}}.
    If found, list which flows exist there. This helps understand if some flows
    are in the other repo.
 
-8. **Check connector-service for existing implementation.**
+7. **Check connector-service for existing implementation.**
    - Does a connector for {{PG_NAME}} already exist in connector-service?
      Search: crates/integrations/connector-integration/src/connectors/
    - Which flow types already exist as flow markers in connector_flow.rs?
@@ -402,7 +183,7 @@ point — you already know WHAT flows and payment methods to look for.
    - **CRITICAL:** Flows with real implementations must NOT be overwritten. They are
      working production code. Mark them as SKIP.
 
-9. **Build prioritized flow list.**
+8. **Build prioritized flow list.**
    Order flows by implementation priority:
    1. Core payment flows (Authorize, PSync) -- highest
    2. Capture, Void -- high
@@ -420,8 +201,6 @@ point — you already know WHAT flows and payment methods to look for.
 **Source directory:** <path>
 **Total flows found:** <count>
 **Connector exists in CS:** YES / NO
-**Migration plan tier:** <tier>
-**Payment methods from plan:** <list from migration_plan.md>
 
 **Overlap with euler-api-txns:**
 | Flow | In euler-api-gateway | In euler-api-txns |
@@ -443,7 +222,7 @@ point — you already know WHAT flows and payment methods to look for.
 - **Special handling:** [notes]
 
 **Payment Method Field Mappings:**
-(for each payment method from the migration plan)
+(for each payment method supported by this PG)
 - **Payment method:** <e.g., UPI_PAY>
 - **CS type:** <e.g., UpiData::UpiIntent>
 - **Haskell branching:** <how source code switches on this payment method>
@@ -477,12 +256,6 @@ You are analyzing a payment gateway for migration from euler-api-txns to connect
 ## Target PG: {{PG_NAME}}
 ## Source: euler-api-txns
 
-## Migration Plan Section for This PG
-{{PASTE THE RELEVANT PG SECTION FROM migration_plan.md SECTION 4}}
-
-## Payment Method Mapping Rules
-{{PASTE migration_plan.md SECTION 2}}
-
 ## Repos
 - euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
 - euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
@@ -494,26 +267,18 @@ You are analyzing a payment gateway for migration from euler-api-txns to connect
 - CS architecture: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/2_overview/2.4_connector_service_arch.md
 - Txns type mapping: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.2_txns_type_mapping.md
 
-## Context
-Same as euler-api-gateway template: the migration plan already identifies this PG's
-payment methods, source location, dependencies, and priority. Your job is field-level
-source code deep-dive.
-
 ## Tasks
 
-1. **Read the migration plan section for this PG** (provided above).
-   Note the payment methods, source directory, and any special notes.
-
-2. **Find the PG's connector directory in euler-api-txns.**
+1. **Find the PG's connector directory in euler-api-txns.**
    Search: euler-x/src-generated/Gateway/{{PG_NAME}}/
    Read the directory structure. Identify all sub-modules.
 
-3. **Search CommonGateway.hs for all dispatched functions.**
+2. **Search CommonGateway.hs for all dispatched functions.**
    Read euler-x/src-generated/Gateway/CommonGateway.hs.
    Search for all case arms matching {{PG_NAME}}.
    Each function name (initiateTxn, syncWithGateway, etc.) represents a flow.
 
-4. **For each flow, analyze the implementation in Flow.hs:**
+3. **For each flow, analyze the implementation in Flow.hs:**
    - Function name and signature
    - Endpoint URL (from Endpoints.hs or inline)
    - Authentication method (API key, signature, etc.)
@@ -522,20 +287,20 @@ source code deep-dive.
    - Content type
    - Any special handling (caching, retries, encoding, encryption)
 
-5. **For each payment method listed in the migration plan, trace the Haskell handling:**
+4. **For each payment method, trace the Haskell handling:**
    - How does the source code branch on payment method?
    - What fields are specific to each payment method?
-   - Map each field to the CS type from the payment method mapping rules.
+   - Map each field to the CS type hierarchy.
 
-6. **Check the OTHER source repo for overlap.**
+5. **Check the OTHER source repo for overlap.**
    Search euler-api-gateway gateway/src/Euler/API/Gateway/Gateway/ for {{PG_NAME}}.
    If found, list which flows exist there.
 
-7. **Check connector-service for existing implementation.**
-   Same as euler-api-gateway template (step 8 above).
+6. **Check connector-service for existing implementation.**
+   Same as euler-api-gateway template (step 7 above).
 
-8. **Build prioritized flow list.**
-   Same as euler-api-gateway template (step 9 above).
+7. **Build prioritized flow list.**
+   Same as euler-api-gateway template (step 8 above).
 
 ## Return Format
 
@@ -620,7 +385,7 @@ You are creating a connector scaffold in connector-service (Rust).
 
 5. **Add macro_connector_implementation! for ALL flows:**
    In mod.rs, list ALL flow markers as unsupported (they will be replaced with
-   real implementations by Subagent 3):
+   real implementations by Subagent 4):
    ```rust
    macro_connector_implementation!(
        {{PgName}},
@@ -681,7 +446,126 @@ Pass the scaffold report (branch name, commit SHA, connector struct name) to Sub
 
 ---
 
-## Subagent 3: Flow Implementation
+## Subagent 3: Flow Infrastructure
+
+**Type:** `general`
+
+**Purpose:** For each flow marked **CREATE+IMPLEMENT** in the analysis report (flow type
+does NOT exist in connector-service), create the 7-layer infrastructure: flow marker,
+domain types, sub-trait, proto messages, conversions, gRPC handler, and default
+implementations.
+
+If ALL flow types already exist (the common case), **skip this subagent entirely** and
+proceed to Subagent 4.
+
+### Prompt Template
+
+```
+You are creating flow type infrastructure in connector-service (Rust).
+
+## PG Analysis Report
+{{PASTE FULL PG ANALYSIS REPORT FROM SUBAGENT 1}}
+
+## Scaffold Report
+{{PASTE SCAFFOLD REPORT FROM SUBAGENT 2}}
+
+## Repos
+- connector-service: /Users/kanika.c/code/workflow/connector-service/
+
+## Workflow Docs (read before writing code)
+- New flow types (7-layer guide): /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/5_migration/5.2_new_flow_types.md
+- CS architecture: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/2_overview/2.4_connector_service_arch.md
+- Code pattern translation: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.3_code_pattern_translation.md
+- File references: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/6_reference/6.4_file_references.md
+
+## Tasks
+
+**Only create flow types listed as CREATE+IMPLEMENT in the analysis report.**
+**If there are NO flows needing new flow types, return immediately with an empty report.**
+
+For EACH missing flow type:
+
+1. **Layer 1: Flow marker struct** in connector_flow.rs
+   - Add `pub struct <FlowName>;`
+   - Add variant to `FlowName` enum
+
+2. **Layer 2: Domain request/response types** in connector_types.rs
+   - Decide: reuse existing type (e.g., PaymentsResponseData) or create new
+   - See 5.2_new_flow_types.md for decision criteria
+
+3. **Layer 3: Sub-trait definition** in interfaces/connector_types.rs
+   - Define sub-trait
+   - Add to `ConnectorServiceTrait` bounds
+
+4. **Layer 4: Proto messages + RPC** in payment.proto + services.proto
+   - Request/response proto messages
+   - RPC definition in appropriate service
+
+5. **Layer 5: Proto-to-domain conversions** in types.rs
+   - `ForeignTryFrom<ProtoRequest> for DomainRequest`
+   - `ForeignTryFrom<...> for PaymentFlowData`
+   - `generate_<flow>_response()` function
+
+6. **Layer 6: gRPC handler** in grpc-server/src/server/
+   - `implement_connector_operation!` macro invocation
+   - Service method implementation
+
+7. **Layer 7: Default implementations** in default_implementations.rs
+   - Macro for empty impls for ALL connectors
+
+After ALL flow types are created:
+
+8. **Update flow marker mappings:**
+   - events.rs (FlowName enum + as_str)
+   - flow.rs (type_id mapping)
+
+9. **Run lint, format, and build:**
+   ```bash
+   cargo clippy --all-targets --all-features
+   cargo +nightly fmt --all
+   cargo build
+   ```
+
+10. **Commit:**
+    ```bash
+    git add -A
+    git commit -m "feat({{pg_name_lower}}): add flow type infrastructure for {{list of flows}}"
+    ```
+
+## Rules
+- Follow connector-service naming conventions for all new types
+- ResponseRouterData has exactly 2 type params (NOT 5)
+- Do NOT write connector-specific integration code (that's Subagent 4)
+- Reuse PaymentsResponseData (add variant) for payment-domain flows
+- Create standalone struct for fundamentally different operations (wallet, OTP)
+
+## Return Format
+
+### INFRA REPORT
+
+**PG:** {{PG_NAME}}
+**Flow types created:** [list] or "None needed — all flow types already exist"
+**Flow types that already existed:** [list]
+
+**Files modified/created:**
+| File | What was changed |
+|...|...|
+
+**Commit SHA:** <sha> or "N/A (skipped)"
+**Build status:** PASS/FAIL
+**Clippy status:** PASS/FAIL
+**Fmt status:** PASS/FAIL
+
+**Issues:** [list or "None"]
+```
+
+### Handoff → Subagent 4
+
+Pass the infra report (list of created flow types) to Subagent 4.
+
+---
+
+## Subagent 4: Flow Implementation
 
 **Type:** `general`
 
@@ -699,20 +583,14 @@ You are implementing connector-specific integration for ALL flows in connector-s
 ## PG Analysis Report
 {{PASTE FULL PG ANALYSIS REPORT FROM SUBAGENT 1}}
 
-## Migration Plan Section for This PG
-{{PASTE THE RELEVANT PG SECTION FROM migration_plan.md SECTION 4}}
-
-## Payment Method Patterns
-{{PASTE migration_plan.md SECTION 5 — Per-Payment-Method Patterns & Rules}}
-
 ## Scaffold Report
 {{PASTE SCAFFOLD REPORT FROM SUBAGENT 2}}
 
-## Phase 0 Report
-{{PASTE PHASE 0 REPORT — so the subagent knows which flow types were created globally}}
+## Infra Report
+{{PASTE INFRA REPORT FROM SUBAGENT 3}}
 
 ## If retrying after test failure:
-{{PASTE ERROR DETAILS FROM SUBAGENT 4 TEST REPORT}}
+{{PASTE ERROR DETAILS FROM SUBAGENT 5 TEST REPORT}}
 (Delete this section if first attempt)
 
 ## Repos
@@ -737,7 +615,7 @@ analysis report. Flows marked SKIP have working production code -- do NOT touch 
      to learn the connector's patterns (imports, naming, error handling style) and
      match them in your new implementations. Do NOT modify these files.
    - **IMPLEMENT:** Flow type exists but this connector has an empty stub. Implement it.
-   - **CREATE+IMPLEMENT:** Flow type was created by Phase 0. Implement it.
+   - **CREATE+IMPLEMENT:** Flow type was created by Subagent 3. Implement it.
 
 For EACH flow marked **IMPLEMENT** or **CREATE+IMPLEMENT**:
 
@@ -754,17 +632,6 @@ For EACH flow marked **IMPLEMENT** or **CREATE+IMPLEMENT**:
 
    impl TryFrom<&RouterDataV2<connector_flow::{{Flow}}, ...>> for {{PgName}}{{Flow}}Request {
        // Map from RouterDataV2 fields to gateway-specific request
-   }
-   ```
-
-   **For payment method branching**, use the patterns from the migration plan Section 5:
-   ```rust
-   match payment_method_data {
-       PaymentMethodData::Upi(upi_data) => match upi_data { ... }
-       PaymentMethodData::Card(card) => { ... }
-       PaymentMethodData::Wallet(wallet_data) => match wallet_data { ... }
-       PaymentMethodData::BankRedirect(bank_redirect_data) => { ... }
-       _ => Err(errors::ConnectorError::NotSupported { ... }),
    }
    ```
 
@@ -862,13 +729,13 @@ After ALL flows are implemented:
 **Issues:** [list or "None"]
 ```
 
-### Handoff → Subagent 4
+### Handoff → Subagent 5
 
-Pass the implementation report to Subagent 4.
+Pass the implementation report to Subagent 5.
 
 ---
 
-## Subagent 4: Testing
+## Subagent 5: Testing
 
 **Type:** `general`
 
@@ -888,7 +755,7 @@ were not modified.
 {{PASTE FULL PG ANALYSIS REPORT FROM SUBAGENT 1}}
 
 ## Implementation Report
-{{PASTE IMPLEMENTATION REPORT FROM SUBAGENT 3}}
+{{PASTE IMPLEMENTATION REPORT FROM SUBAGENT 4}}
 
 ## Repos
 - connector-service: /Users/kanika.c/code/workflow/connector-service/
@@ -948,7 +815,7 @@ were not modified.
    in test mode", etc. Note it and continue to next flow.
 
    **FAIL:** Wrong URL, bad auth, parse error, missing field, etc.
-   Record the error details for the orchestrator to pass to Subagent 3 for retry.
+   Record the error details for the orchestrator to pass to Subagent 4 for retry.
 
 5. **Track test-only config changes.**
    Record any changes to config/development.toml for testing.
@@ -1007,14 +874,14 @@ were not modified.
 **Issues:** [list or "None"]
 ```
 
-### Handoff → Subagent 5 (only when all testable flows PASS)
+### Handoff → Subagent 6 (only when all testable flows PASS)
 
-If any flow has status FAIL, return to orchestrator for retry (Subagent 3 → 4 loop).
-Only hand off to Subagent 5 when all flows are either PASS or CAPABILITY_MISMATCH.
+If any flow has status FAIL, return to orchestrator for retry (Subagent 4 → 5 loop).
+Only hand off to Subagent 6 when all flows are either PASS or CAPABILITY_MISMATCH.
 
 ---
 
-## Subagent 5: Push & PR
+## Subagent 6: Push & PR
 
 **Type:** `general`
 
@@ -1027,10 +894,10 @@ comprehensive summary and per-flow test evidence.
 You are finalizing and raising a PR for a newly implemented connector in connector-service.
 
 ## Implementation Report
-{{PASTE IMPLEMENTATION REPORT FROM SUBAGENT 3}}
+{{PASTE IMPLEMENTATION REPORT FROM SUBAGENT 4}}
 
 ## Test Report
-{{PASTE TEST REPORT FROM SUBAGENT 4}}
+{{PASTE TEST REPORT FROM SUBAGENT 5}}
 
 ## Repos
 - connector-service: /Users/kanika.c/code/workflow/connector-service/
@@ -1060,7 +927,8 @@ You are finalizing and raising a PR for a newly implemented connector in connect
    ```
    Expected commits:
    - Connector scaffold (Subagent 2)
-   - Flow implementation (Subagent 3)
+   - Flow type infrastructure (Subagent 3, if applicable)
+   - Flow implementation (Subagent 4)
    - Retry fixes (if any)
    - Config revert / fmt (this subagent)
 
@@ -1078,9 +946,7 @@ You are finalizing and raising a PR for a newly implemented connector in connect
    ### Summary
    - Migrated {{PG_NAME}} connector from {{SOURCE_REPO}} to connector-service
    - Implemented {{count}} flows: {{list}}
-   - Payment methods: {{list from migration plan}}
    - Source architecture: {{typeclass-driven / convention-based}}
-   - Migration plan tier: {{tier}}
 
    ### Flows Implemented
    | Flow | CS Flow Type | Test Result |
@@ -1104,7 +970,6 @@ You are finalizing and raising a PR for a newly implemented connector in connect
 ### PR REPORT
 
 **PG:** {{PG_NAME}}
-**PG number:** {{N}} of 15
 **PR URL:** <url>
 **Branch:** <branch>
 **Commits:**
@@ -1139,7 +1004,7 @@ These rules apply to every subagent. Include them when spawning subagents that w
   cargo +nightly fmt --all                     # zero formatting changes
   ```
 - Do NOT amend commits or force push unless explicitly asked.
-- **Separate commits per phase:** scaffold, flow impl, fixes.
+- **Separate commits per phase:** scaffold, infra, flow impl, fixes.
 - **ResponseRouterData has exactly 2 type params** (NOT 5).
 - **Revert test-only config before pushing.**
 - **No dummy/placeholder values in testing.** Execute real pre-call chains.
@@ -1151,13 +1016,13 @@ These rules apply to every subagent. Include them when spawning subagents that w
 
 ### Dry Run (Analysis Only)
 
-Only run Subagent 1 for a specific PG. Skip Subagents 2-5. Return the analysis report.
+Only run Subagent 1 for a specific PG. Skip Subagents 2-6. Return the analysis report.
 
 ```
-Analyze {{PG_NAME}} from migration_plan.md. Do NOT write any code.
+Analyze {{PG_NAME}} for migration to connector-service. Do NOT write any code.
+Source: {{SOURCE_REPO}}
 
 Workflow: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/
-Migration plan: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/migration_plan.md
 euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
 euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
 connector-service: /Users/kanika.c/code/workflow/connector-service/
@@ -1172,36 +1037,22 @@ Add the {{FLOW_NAME}} flow to the existing {{PG_NAME}} connector in connector-se
 Source: {{SOURCE_REPO}}
 
 Workflow: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/
-Migration plan: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/migration_plan.md
 euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
 euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
 connector-service: /Users/kanika.c/code/workflow/connector-service/
 ```
 
-Skip Subagent 2 (scaffold exists). Run Subagents 3 and 4 for the single flow only.
+Skip Subagent 2 (scaffold exists). Run Subagents 3-5 for the single flow only.
 
 ---
 
 ## Quick Start
 
-**Migrate all 15 PGs (primary use case):**
+**Migrate a PG:**
 ```
-Migrate all payment gateways from migration_plan.md to connector-service.
-Process all 15 PGs sequentially in tier/priority order.
+Migrate {{PG_NAME}} from {{SOURCE_REPO}} to connector-service.
 
 Workflow: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/
-Migration plan: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/migration_plan.md
-euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
-euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
-connector-service: /Users/kanika.c/code/workflow/connector-service/
-```
-
-**Migrate a specific PG (from migration plan):**
-```
-Migrate {{PG_NAME}} from migration_plan.md to connector-service.
-
-Workflow: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/
-Migration plan: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/migration_plan.md
 euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
 euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
 connector-service: /Users/kanika.c/code/workflow/connector-service/
@@ -1209,10 +1060,10 @@ connector-service: /Users/kanika.c/code/workflow/connector-service/
 
 **Analyze first, then decide:**
 ```
-Analyze PhonePe from migration_plan.md. Do NOT write any code.
+Analyze {{PG_NAME}} for migration to connector-service. Do NOT write any code.
+Source: {{SOURCE_REPO}}
 
 Workflow: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/
-Migration plan: /Users/kanika.c/code/workflow/payment-gateway-migration-workflow/migration_plan.md
 euler-api-gateway: /Users/kanika.c/code/workflow/euler-api-gateway/
 euler-api-txns: /Users/kanika.c/code/workflow/euler-api-txns/
 connector-service: /Users/kanika.c/code/workflow/connector-service/
